@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Godot 4 Asset QA Assistant</title>
   <style>
-    body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; background: #111318; color: #e6e9ef; max-width: 760px; margin: 40px auto; padding: 0 20px; }
+    body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; background: #111318; color: #e6e9ef; max-width: 780px; margin: 36px auto; padding: 0 20px; }
     .panel { background: #1a1d24; border: 1px solid #2b303b; border-radius: 8px; padding: 20px; margin-bottom: 16px; }
     select, button { padding: 10px 14px; border-radius: 6px; border: 1px solid #3a4150; background: #232833; color: #fff; font-size: 14px; }
     button { background: #2f6feb; border-color: #2f6feb; cursor: pointer; margin-left: 8px; }
@@ -13,6 +13,8 @@
     .badge-pass { background: #1f6f3d; }
     .badge-fail { background: #9e2a2b; }
     .error { background: #5c191a; border: 1px solid #c94a4a; padding: 12px; border-radius: 6px; margin-bottom: 16px; display: none; }
+    canvas { width: 100%; height: 260px; display: block; border-radius: 6px; border: 1px solid #2b303b; background: #12151c; }
+    .hud { margin-top: 10px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: #9fb0c7; }
     ul { padding-left: 20px; }
   </style>
 </head>
@@ -32,6 +34,12 @@
   </div>
 
   <div class="panel">
+    <h3>Live Shader Preview (Three.js / WebGL 2)</h3>
+    <canvas id="webgl-canvas" data-testid="webgl-canvas" width="680" height="260"></canvas>
+    <div data-testid="viewport-status" class="hud">Initializing WebGL 2 viewport...</div>
+  </div>
+
+  <div class="panel">
     <div>Status: <span data-testid="status-badge" class="badge">IDLE</span></div>
     <h3>Defects</h3>
     <ul data-testid="defect-list"></ul>
@@ -39,7 +47,242 @@
     <p data-testid="remediation-card">Select a preset and click Run Audit.</p>
   </div>
 
-  <script>
+  <script type="module">
+    const canvas = document.querySelector('[data-testid="webgl-canvas"]');
+    const viewportStatus = document.querySelector('[data-testid="viewport-status"]');
+
+    const shaderState = {
+      u_albedo_tint: [0.30, 0.75, 0.95, 1.0],
+      u_emission_strength: 1.25,
+      u_roughness: 0.45,
+      u_defect_mode: 0.0,
+      u_time: 0.0,
+    };
+
+    let gl = null;
+    let renderNow = () => {};
+    let frameCount = 0;
+
+    async function loadThreeWithTimeout(ms = 2500) {
+      return Promise.race([
+        import("https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js"),
+        new Promise((_, reject) => setTimeout(() => reject(new Error("Three.js CDN timeout")), ms)),
+      ]);
+    }
+
+    function initNativeWebGL2() {
+      const ctx = canvas.getContext("webgl2", { antialias: true, preserveDrawingBuffer: true });
+      if (!ctx) throw new Error("WebGL2RenderingContext unavailable");
+      gl = ctx;
+
+      const vsSrc = `#version 300 es
+        in vec2 a_pos;
+        void main() {
+          gl_Position = vec4(a_pos, 0.0, 1.0);
+        }`;
+
+      const fsSrc = `#version 300 es
+        precision highp float;
+        uniform vec4 u_albedo_tint;
+        uniform float u_emission_strength;
+        uniform float u_roughness;
+        uniform float u_defect_mode;
+        uniform float u_time;
+        out vec4 fragColor;
+        void main() {
+          vec3 base = mix(u_albedo_tint.rgb, vec3(0.95, 0.20, 0.22), u_defect_mode);
+          float pulse = u_defect_mode > 0.5 ? (0.75 + 0.25 * sin(u_time * 5.0)) : 1.0;
+          vec3 color = base * 0.75 + base * clamp(u_emission_strength, 0.0, 4.0) * 0.14 * pulse;
+          color += vec3((1.0 - clamp(u_roughness, 0.0, 1.0)) * 0.12);
+          fragColor = vec4(color, 1.0);
+        }`;
+
+      const compile = (type, src) => {
+        const sh = gl.createShader(type);
+        gl.shaderSource(sh, src);
+        gl.compileShader(sh);
+        if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+          throw new Error(gl.getShaderInfoLog(sh) || "Shader compile error");
+        }
+        return sh;
+      };
+
+      const prog = gl.createProgram();
+      gl.attachShader(prog, compile(gl.VERTEX_SHADER, vsSrc));
+      gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, fsSrc));
+      gl.linkProgram(prog);
+      if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+        throw new Error(gl.getProgramInfoLog(prog) || "Program link error");
+      }
+
+      const buf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([
+        -0.55, -0.55,  0.55, -0.55, -0.55,  0.55,
+        -0.55,  0.55,  0.55, -0.55,  0.55,  0.55,
+      ]), gl.STATIC_DRAW);
+
+      const loc = gl.getAttribLocation(prog, "a_pos");
+      gl.enableVertexAttribArray(loc);
+      gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+
+      const uTint = gl.getUniformLocation(prog, "u_albedo_tint");
+      const uEmiss = gl.getUniformLocation(prog, "u_emission_strength");
+      const uRough = gl.getUniformLocation(prog, "u_roughness");
+      const uDefect = gl.getUniformLocation(prog, "u_defect_mode");
+      const uTime = gl.getUniformLocation(prog, "u_time");
+
+      renderNow = () => {
+        gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight);
+        gl.clearColor(0.07, 0.08, 0.11, 1.0);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        gl.useProgram(prog);
+        gl.uniform4fv(uTint, shaderState.u_albedo_tint);
+        gl.uniform1f(uEmiss, shaderState.u_emission_strength);
+        gl.uniform1f(uRough, shaderState.u_roughness);
+        gl.uniform1f(uDefect, shaderState.u_defect_mode);
+        gl.uniform1f(uTime, shaderState.u_time);
+        gl.drawArrays(gl.TRIANGLES, 0, 6);
+        frameCount += 1;
+      };
+
+      return "native-webgl2";
+    }
+
+    async function initViewport() {
+      let backend = "native-webgl2";
+      try {
+        const THREE = await loadThreeWithTimeout();
+        const renderer = new THREE.WebGLRenderer({
+          canvas,
+          antialias: true,
+          preserveDrawingBuffer: true,
+        });
+        renderer.setPixelRatio(1);
+        renderer.setSize(canvas.width, canvas.height, false);
+        renderer.setClearColor(0x12151c, 1.0);
+
+        gl = renderer.getContext();
+        const scene = new THREE.Scene();
+        const camera = new THREE.PerspectiveCamera(42, canvas.width / canvas.height, 0.1, 100);
+        camera.position.set(0, 0.4, 2.7);
+        camera.lookAt(0, 0, 0);
+
+        const uniforms = {
+          u_albedo_tint: { value: new THREE.Vector4(...shaderState.u_albedo_tint) },
+          u_emission_strength: { value: shaderState.u_emission_strength },
+          u_roughness: { value: shaderState.u_roughness },
+          u_defect_mode: { value: shaderState.u_defect_mode },
+          u_time: { value: 0.0 },
+        };
+
+        const material = new THREE.ShaderMaterial({
+          glslVersion: THREE.GLSL3,
+          uniforms,
+          vertexShader: `
+            out vec3 vNormal;
+            void main() {
+              vNormal = normalize(normalMatrix * normal);
+              gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+            }
+          `,
+          fragmentShader: `
+            precision highp float;
+            in vec3 vNormal;
+            uniform vec4 u_albedo_tint;
+            uniform float u_emission_strength;
+            uniform float u_roughness;
+            uniform float u_defect_mode;
+            uniform float u_time;
+            out vec4 fragColor;
+            void main() {
+              vec3 n = normalize(vNormal);
+              vec3 lightDir = normalize(vec3(0.55, 0.80, 0.75));
+              float diff = max(dot(n, lightDir), 0.25);
+              float specPow = mix(48.0, 4.0, clamp(u_roughness, 0.0, 1.0));
+              float spec = pow(max(dot(n, normalize(lightDir + vec3(0.0, 0.0, 1.0))), 0.0), specPow)
+                * (1.0 - clamp(u_roughness, 0.0, 1.0));
+              vec3 baseColor = mix(u_albedo_tint.rgb, vec3(0.95, 0.20, 0.22), u_defect_mode);
+              float pulse = u_defect_mode > 0.5 ? (0.75 + 0.25 * sin(u_time * 5.0)) : 1.0;
+              vec3 emission = baseColor * clamp(u_emission_strength, 0.0, 4.0) * 0.16 * pulse;
+              vec3 finalColor = baseColor * diff + vec3(spec * 0.30) + emission;
+              fragColor = vec4(finalColor, 1.0);
+            }
+          `,
+        });
+
+        const mesh = new THREE.Mesh(new THREE.BoxGeometry(1.35, 1.35, 1.35), material);
+        scene.add(mesh);
+
+        renderNow = () => {
+          uniforms.u_albedo_tint.value.set(...shaderState.u_albedo_tint);
+          uniforms.u_emission_strength.value = shaderState.u_emission_strength;
+          uniforms.u_roughness.value = shaderState.u_roughness;
+          uniforms.u_defect_mode.value = shaderState.u_defect_mode;
+          uniforms.u_time.value = shaderState.u_time;
+          mesh.rotation.y = 0.55 + shaderState.u_time * 0.5;
+          mesh.rotation.x = 0.28;
+          renderer.render(scene, camera);
+          frameCount += 1;
+        };
+        backend = "three-webgl2";
+      } catch (_err) {
+        backend = initNativeWebGL2();
+      }
+
+      const tick = (ts) => {
+        shaderState.u_time = ts * 0.001;
+        renderNow();
+        requestAnimationFrame(tick);
+      };
+      renderNow();
+      requestAnimationFrame(tick);
+
+      const isWebGL2 = typeof WebGL2RenderingContext !== "undefined" && gl instanceof WebGL2RenderingContext;
+
+      window.__QA_VIEWPORT__ = {
+        ready: true,
+        backend,
+        webglVersion: isWebGL2 ? 2 : 1,
+        shaderCompiled: true,
+        getFrameCount: () => frameCount,
+        getUniforms: () => ({ ...shaderState }),
+        sampleCenterRGB: () => {
+          renderNow();
+          const w = gl.drawingBufferWidth;
+          const h = gl.drawingBufferHeight;
+          const box = 80;
+          const x0 = Math.max(0, Math.floor((w - box) / 2));
+          const y0 = Math.max(0, Math.floor((h - box) / 2));
+          const pixels = new Uint8Array(box * box * 4);
+          gl.readPixels(x0, y0, box, box, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+
+          let rSum = 0, gSum = 0, bSum = 0, active = 0;
+          for (let i = 0; i < pixels.length; i += 4) {
+            const r = pixels[i], g = pixels[i + 1], b = pixels[i + 2];
+            if (r > 32 || g > 32 || b > 32) {
+              rSum += r; gSum += g; bSum += b; active += 1;
+            }
+          }
+          const count = Math.max(1, active);
+          return {
+            activePixels: active,
+            meanR: rSum / count,
+            meanG: gSum / count,
+            meanB: bSum / count,
+          };
+        },
+      };
+
+      updateHud(backend);
+    }
+
+    function updateHud(backend) {
+      const modeLabel = shaderState.u_defect_mode > 0.5 ? "DEFECT_ALERT" : "CLEAN";
+      viewportStatus.textContent =
+        `Renderer: ${backend} | WebGL 2 | Mode: ${modeLabel} | u_emission_strength=${shaderState.u_emission_strength} | u_roughness=${shaderState.u_roughness}`;
+    }
+
     let presetsCache = {};
 
     async function loadPresets() {
@@ -84,13 +327,21 @@
           defectList.appendChild(li);
         }
         remediation.textContent = data.remediation_text;
+
+        shaderState.u_emission_strength = Number(payload.emission_strength ?? 1.0);
+        shaderState.u_roughness = Number(payload.roughness ?? 0.5);
+        shaderState.u_defect_mode = data.status === "FAIL" ? 1.0 : 0.0;
+        renderNow();
+        if (window.__QA_VIEWPORT__) {
+          updateHud(window.__QA_VIEWPORT__.backend);
+        }
       } catch (err) {
         errorBanner.textContent = `Audit service unavailable (${err.message})`;
         errorBanner.style.display = "block";
       }
     });
 
-    loadPresets();
+    await Promise.all([loadPresets(), initViewport()]);
   </script>
 </body>
 </html>

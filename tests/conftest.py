@@ -1,5 +1,6 @@
 import os
 import socket
+import sys
 import threading
 import time
 import urllib.request
@@ -24,6 +25,25 @@ def _wait_for_health(url: str, timeout: float = 10.0) -> None:
         except Exception:
             time.sleep(0.1)
     raise RuntimeError(f"Server did not become healthy at {url}/health")
+
+
+@pytest.fixture(scope="session")
+def browser_type_launch_args(browser_type_launch_args: dict) -> dict:
+    """Enable deterministic WebGL 2 rendering across macOS Metal and Linux CI SwiftShader."""
+    extra_args = [
+        "--enable-webgl",
+        "--ignore-gpu-blocklist",
+        "--enable-unsafe-swiftshader",
+    ]
+    if sys.platform.startswith("linux"):
+        extra_args.extend([
+            "--use-gl=angle",
+            "--use-angle=swiftshader",
+        ])
+    return {
+        **browser_type_launch_args,
+        "args": [*browser_type_launch_args.get("args", []), *extra_args],
+    }
 
 
 @pytest.fixture(scope="session")
