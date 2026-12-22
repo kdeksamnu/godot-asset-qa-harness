@@ -1,0 +1,66 @@
+name: SDET Quality Gate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      run_live_llm_evals:
+        description: "Run live DeepEval LLM-as-a-judge metrics"
+        required: false
+        default: "false"
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install package and Playwright Chromium
+        run: |
+          pip install -e ".[dev]"
+          playwright install --with-deps chromium
+
+      - name: Layer 1 - Unit & API Contract Tests
+        run: pytest tests/unit --junitxml=reports/unit.xml
+
+      - name: Start FastAPI Server & Wait for Readiness
+        run: |
+          uvicorn app.main:app --host 127.0.0.1 --port 8000 &
+          for i in $(seq 1 20); do
+            curl -sf http://127.0.0.1:8000/health && break
+            sleep 0.5
+          done
+
+      - name: Layer 2 - Playwright E2E & Fault Injection
+        env:
+          LIVE_SERVER_URL: http://127.0.0.1:8000
+        run: >
+          pytest tests/e2e
+          --browser chromium
+          --tracing retain-on-failure
+          --screenshot only-on-failure
+          --junitxml=reports/e2e.xml
+          --html=reports/e2e.html --self-contained-html
+
+      - name: Layer 3 - DeepEval AI Guardrails & Evals
+        env:
+          RUN_LIVE_LLM_EVALS: ${{ inputs.run_live_llm_evals == 'true' && '1' || '0' }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: pytest tests/evals --junitxml=reports/evals.xml
+
+      - name: Upload Test Reports & Failure Traces
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: sdet-verification-artifacts
+          path: |
+            reports/
+            test-results/
+          if-no-files-found: ignore

@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Godot 4 Asset QA Assistant</title>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; background: #111318; color: #e6e9ef; max-width: 760px; margin: 40px auto; padding: 0 20px; }
+    .panel { background: #1a1d24; border: 1px solid #2b303b; border-radius: 8px; padding: 20px; margin-bottom: 16px; }
+    select, button { padding: 10px 14px; border-radius: 6px; border: 1px solid #3a4150; background: #232833; color: #fff; font-size: 14px; }
+    button { background: #2f6feb; border-color: #2f6feb; cursor: pointer; margin-left: 8px; }
+    .badge { display: inline-block; padding: 4px 10px; border-radius: 4px; font-weight: 700; }
+    .badge-pass { background: #1f6f3d; }
+    .badge-fail { background: #9e2a2b; }
+    .error { background: #5c191a; border: 1px solid #c94a4a; padding: 12px; border-radius: 6px; margin-bottom: 16px; display: none; }
+    ul { padding-left: 20px; }
+  </style>
+</head>
+<body>
+  <h1>Godot 4 Asset QA Assistant</h1>
+
+  <div data-testid="error-banner" class="error" role="alert"></div>
+
+  <div class="panel">
+    <label for="preset-select">Asset Preset:</label>
+    <select id="preset-select" data-testid="preset-select">
+      <option value="clean_godot_scene">clean_godot_scene</option>
+      <option value="broken_shader_uniform">broken_shader_uniform</option>
+      <option value="vram_budget_exceeded">vram_budget_exceeded</option>
+    </select>
+    <button id="run-audit-btn" data-testid="run-audit-btn" type="button">Run Audit</button>
+  </div>
+
+  <div class="panel">
+    <div>Status: <span data-testid="status-badge" class="badge">IDLE</span></div>
+    <h3>Defects</h3>
+    <ul data-testid="defect-list"></ul>
+    <h3>Remediation</h3>
+    <p data-testid="remediation-card">Select a preset and click Run Audit.</p>
+  </div>
+
+  <script>
+    let presetsCache = {};
+
+    async function loadPresets() {
+      const res = await fetch("/api/presets");
+      if (res.ok) presetsCache = await res.json();
+    }
+
+    document.getElementById("run-audit-btn").addEventListener("click", async () => {
+      const errorBanner = document.querySelector('[data-testid="error-banner"]');
+      const badge = document.querySelector('[data-testid="status-badge"]');
+      const defectList = document.querySelector('[data-testid="defect-list"]');
+      const remediation = document.querySelector('[data-testid="remediation-card"]');
+
+      errorBanner.style.display = "none";
+      errorBanner.textContent = "";
+
+      if (Object.keys(presetsCache).length === 0) {
+        await loadPresets();
+      }
+
+      const key = document.querySelector('[data-testid="preset-select"]').value;
+      const payload = presetsCache[key];
+
+      try {
+        const res = await fetch("/api/inspect", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        if (!res.ok) {
+          throw new Error("HTTP " + res.status);
+        }
+        const data = await res.json();
+        badge.textContent = data.status;
+        badge.className = "badge " + (data.status === "PASS" ? "badge-pass" : "badge-fail");
+
+        defectList.innerHTML = "";
+        for (const d of data.defects) {
+          const li = document.createElement("li");
+          li.setAttribute("data-testid", "defect-item");
+          li.textContent = `[${d.code}] ${d.message}`;
+          defectList.appendChild(li);
+        }
+        remediation.textContent = data.remediation_text;
+      } catch (err) {
+        errorBanner.textContent = `Audit service unavailable (${err.message})`;
+        errorBanner.style.display = "block";
+      }
+    });
+
+    loadPresets();
+  </script>
+</body>
+</html>

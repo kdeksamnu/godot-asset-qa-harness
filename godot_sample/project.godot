@@ -1,0 +1,7 @@
+; Engine configuration file.
+config_version=5
+
+[application]
+config/name="GodotAssetQASample"
+run/main_scene="res://test_scene.tscn"
+config/features=PackedStringArray("4.3")

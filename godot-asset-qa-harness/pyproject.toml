@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "godot-asset-qa-harness"
+version = "0.1.0"
+description = "Three-layer SDET automation harness (pytest, Playwright, DeepEval) for a Godot 4 Asset QA Assistant"
+requires-python = ">=3.11"
+dependencies = [
+  "fastapi>=0.115.0",
+  "uvicorn>=0.30.0",
+  "pydantic>=2.7.0",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8.0.0",
+  "httpx>=0.27.0",
+  "pytest-playwright>=0.5.0",
+  "pytest-html>=4.1.1",
+  "deepeval>=2.0.0",
+]
+
+[tool.setuptools.packages.find]
+include = ["app*"]
+
+[tool.pytest.ini_options]
+minversion = "8.0"
+testpaths = ["tests"]
+addopts = ["-ra", "--strict-markers"]
+markers = [
+  "unit: Fast unit and FastAPI contract tests",
+  "e2e: Playwright browser E2E and network fault-injection tests",
+  "eval: DeepEval deterministic guardrail and optional LLM-judge tests",
+]

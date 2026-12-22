@@ -1,0 +1,37 @@
+# Python & Packaging
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Environment & Secrets (DeepEval dotenv precedence)
+.env
+.env.local
+.env.*.local
+
+# Test & Evaluation Artifacts
+reports/
+test-results/
+playwright-report/
+.deepeval/
+
+# Godot 4 & Mono Cache / Generated Manifest
+godot_sample/.godot/
+godot_sample/.mono/
+godot_sample/data_*/
+godot_sample/mono_crash.*.json
+godot_sample/asset_manifest.json
+.nomedia
+export_credentials.cfg
+*.tmp
+
+# macOS & Editors
+.DS_Store
+._*
+.vscode/
+.idea/
