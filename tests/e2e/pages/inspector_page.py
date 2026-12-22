@@ -34,6 +34,7 @@ class InspectorPage:
                 shaderCompiled: window.__QA_VIEWPORT__.shaderCompiled,
                 frameCount: window.__QA_VIEWPORT__.getFrameCount(),
                 uniforms: window.__QA_VIEWPORT__.getUniforms(),
+                bloom: window.__QA_VIEWPORT__.getBloom(),
             })"""
         )
 

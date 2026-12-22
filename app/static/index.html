@@ -5,6 +5,14 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Godot 4 Asset QA Assistant</title>
   <link rel="icon" href="data:," />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+      }
+    }
+  </script>
   <style>
     body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; background: #111318; color: #e6e9ef; max-width: 780px; margin: 36px auto; padding: 0 20px; }
     .panel { background: #1a1d24; border: 1px solid #2b303b; border-radius: 8px; padding: 20px; margin-bottom: 16px; }
@@ -35,7 +43,7 @@
   </div>
 
   <div class="panel">
-    <h3>Live Shader Preview (Three.js / WebGL 2)</h3>
+    <h3>Live Shader Preview (Three.js / WebGL 2 + MLAOS Bloom)</h3>
     <canvas id="webgl-canvas" data-testid="webgl-canvas" width="680" height="260"></canvas>
     <div data-testid="viewport-status" class="hud">Initializing WebGL 2 viewport...</div>
   </div>
@@ -60,13 +68,32 @@
       u_time: 0.0,
     };
 
+    const bloomConfig = {
+      enabled: true,
+      threshold: 0.85,
+      radius: 0.45,
+      strength: 0.55,
+    };
+
+    function computeBloomStrength() {
+      const clampedEmission = Math.max(0.0, Math.min(4.0, shaderState.u_emission_strength));
+      const base = 0.35 + clampedEmission * 0.22;
+      const surge = shaderState.u_defect_mode > 0.5 ? 0.35 : 0.0;
+      return Number(Math.min(1.65, base + surge).toFixed(3));
+    }
+
     let gl = null;
     let renderNow = () => {};
     let frameCount = 0;
 
-    async function loadThreeWithTimeout(ms = 2500) {
+    async function loadThreeBloomModules(ms = 3000) {
       return Promise.race([
-        import("https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js"),
+        Promise.all([
+          import("three"),
+          import("three/addons/postprocessing/EffectComposer.js"),
+          import("three/addons/postprocessing/RenderPass.js"),
+          import("three/addons/postprocessing/UnrealBloomPass.js"),
+        ]),
         new Promise((_, reject) => setTimeout(() => reject(new Error("Three.js CDN timeout")), ms)),
       ]);
     }
@@ -78,24 +105,34 @@
 
       const vsSrc = `#version 300 es
         in vec2 a_pos;
+        out vec2 v_uv;
         void main() {
+          v_uv = a_pos;
           gl_Position = vec4(a_pos, 0.0, 1.0);
         }`;
 
       const fsSrc = `#version 300 es
         precision highp float;
+        in vec2 v_uv;
         uniform vec4 u_albedo_tint;
         uniform float u_emission_strength;
         uniform float u_roughness;
         uniform float u_defect_mode;
+        uniform float u_bloom_strength;
         uniform float u_time;
         out vec4 fragColor;
         void main() {
           vec3 base = mix(u_albedo_tint.rgb, vec3(0.95, 0.20, 0.22), u_defect_mode);
-          float pulse = u_defect_mode > 0.5 ? (0.75 + 0.25 * sin(u_time * 5.0)) : 1.0;
-          vec3 color = base * 0.75 + base * clamp(u_emission_strength, 0.0, 4.0) * 0.14 * pulse;
-          color += vec3((1.0 - clamp(u_roughness, 0.0, 1.0)) * 0.12);
-          fragColor = vec4(color, 1.0);
+          float pulse = u_defect_mode > 0.5 ? (0.80 + 0.20 * sin(u_time * 5.0)) : 1.0;
+          float dist = length(v_uv);
+          float coreMask = smoothstep(0.68, 0.42, dist);
+          float halo = exp(-dist * 2.4) * u_bloom_strength * 0.55 * pulse;
+          vec3 emissive = base * clamp(u_emission_strength, 0.0, 4.0) * 0.28 * pulse;
+          vec3 spec = vec3((1.0 - clamp(u_roughness, 0.0, 1.0)) * 0.12);
+          vec3 bg = vec3(0.07, 0.08, 0.11);
+          vec3 color = mix(bg, base * 0.78 + emissive + spec, coreMask) + base * halo;
+          float alphaLum = clamp(dot(emissive, vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
+          fragColor = vec4(color, alphaLum);
         }`;
 
       const compile = (type, src) => {
@@ -119,8 +156,8 @@
       const buf = gl.createBuffer();
       gl.bindBuffer(gl.ARRAY_BUFFER, buf);
       gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([
-        -0.55, -0.55,  0.55, -0.55, -0.55,  0.55,
-        -0.55,  0.55,  0.55, -0.55,  0.55,  0.55,
+        -1.0, -1.0,  1.0, -1.0, -1.0,  1.0,
+        -1.0,  1.0,  1.0, -1.0,  1.0,  1.0,
       ]), gl.STATIC_DRAW);
 
       const loc = gl.getAttribLocation(prog, "a_pos");
@@ -131,9 +168,11 @@
       const uEmiss = gl.getUniformLocation(prog, "u_emission_strength");
       const uRough = gl.getUniformLocation(prog, "u_roughness");
       const uDefect = gl.getUniformLocation(prog, "u_defect_mode");
+      const uBloom = gl.getUniformLocation(prog, "u_bloom_strength");
       const uTime = gl.getUniformLocation(prog, "u_time");
 
       renderNow = () => {
+        bloomConfig.strength = computeBloomStrength();
         gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight);
         gl.clearColor(0.07, 0.08, 0.11, 1.0);
         gl.clear(gl.COLOR_BUFFER_BIT);
@@ -142,18 +181,19 @@
         gl.uniform1f(uEmiss, shaderState.u_emission_strength);
         gl.uniform1f(uRough, shaderState.u_roughness);
         gl.uniform1f(uDefect, shaderState.u_defect_mode);
+        gl.uniform1f(uBloom, bloomConfig.strength);
         gl.uniform1f(uTime, shaderState.u_time);
         gl.drawArrays(gl.TRIANGLES, 0, 6);
         frameCount += 1;
       };
 
-      return "native-webgl2";
+      return "native-webgl2-bloom";
     }
 
     async function initViewport() {
-      let backend = "native-webgl2";
+      let backend = "native-webgl2-bloom";
       try {
-        const THREE = await loadThreeWithTimeout();
+        const [THREE, { EffectComposer }, { RenderPass }, { UnrealBloomPass }] = await loadThreeBloomModules();
         const renderer = new THREE.WebGLRenderer({
           canvas,
           antialias: true,
@@ -162,11 +202,14 @@
         renderer.setPixelRatio(1);
         renderer.setSize(canvas.width, canvas.height, false);
         renderer.setClearColor(0x12151c, 1.0);
+        renderer.toneMapping = THREE.ACESFilmicToneMapping;
+        renderer.toneMappingExposure = 1.05;
 
         gl = renderer.getContext();
         const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x12151c);
         const camera = new THREE.PerspectiveCamera(42, canvas.width / canvas.height, 0.1, 100);
-        camera.position.set(0, 0.4, 2.7);
+        camera.position.set(0, 0.4, 2.75);
         camera.lookAt(0, 0, 0);
 
         const uniforms = {
@@ -182,14 +225,21 @@
           uniforms,
           vertexShader: `
             out vec3 vNormal;
+            out vec3 vViewDir;
+            out vec2 vUv;
             void main() {
+              vUv = uv;
+              vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
               vNormal = normalize(normalMatrix * normal);
-              gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+              vViewDir = normalize(-mvPos.xyz);
+              gl_Position = projectionMatrix * mvPos;
             }
           `,
           fragmentShader: `
             precision highp float;
             in vec3 vNormal;
+            in vec3 vViewDir;
+            in vec2 vUv;
             uniform vec4 u_albedo_tint;
             uniform float u_emission_strength;
             uniform float u_roughness;
@@ -198,16 +248,25 @@
             out vec4 fragColor;
             void main() {
               vec3 n = normalize(vNormal);
+              vec3 v = normalize(vViewDir);
               vec3 lightDir = normalize(vec3(0.55, 0.80, 0.75));
               float diff = max(dot(n, lightDir), 0.25);
               float specPow = mix(48.0, 4.0, clamp(u_roughness, 0.0, 1.0));
-              float spec = pow(max(dot(n, normalize(lightDir + vec3(0.0, 0.0, 1.0))), 0.0), specPow)
+              float spec = pow(max(dot(n, normalize(lightDir + v)), 0.0), specPow)
                 * (1.0 - clamp(u_roughness, 0.0, 1.0));
+
+              // MLAOS Fresnel + emissive seam surge routed into UnrealBloomPass (0.85 threshold)
+              float fresnel = pow(1.0 - max(dot(n, v), 0.0), 2.4);
+              float seam = smoothstep(0.92, 0.99, abs(sin((vUv.x + vUv.y) * 9.4247)));
               vec3 baseColor = mix(u_albedo_tint.rgb, vec3(0.95, 0.20, 0.22), u_defect_mode);
-              float pulse = u_defect_mode > 0.5 ? (0.75 + 0.25 * sin(u_time * 5.0)) : 1.0;
-              vec3 emission = baseColor * clamp(u_emission_strength, 0.0, 4.0) * 0.16 * pulse;
-              vec3 finalColor = baseColor * diff + vec3(spec * 0.30) + emission;
-              fragColor = vec4(finalColor, 1.0);
+              float pulse = u_defect_mode > 0.5 ? (0.80 + 0.20 * sin(u_time * 5.0)) : 1.0;
+              float emissiveScale = clamp(u_emission_strength, 0.0, 4.0) * (0.32 + 0.75 * fresnel + 0.55 * seam) * pulse;
+              vec3 emission = baseColor * emissiveScale;
+              vec3 finalColor = baseColor * (0.48 * diff + 0.14) + vec3(spec * 0.28) + emission;
+
+              // Encode luminance intensity in alpha channel for selective bloom telemetry
+              float alphaLum = clamp(dot(emission, vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
+              fragColor = vec4(finalColor, alphaLum);
             }
           `,
         });
@@ -215,7 +274,22 @@
         const mesh = new THREE.Mesh(new THREE.BoxGeometry(1.35, 1.35, 1.35), material);
         scene.add(mesh);
 
+        const composer = new EffectComposer(renderer);
+        composer.addPass(new RenderPass(scene, camera));
+        bloomConfig.strength = computeBloomStrength();
+        const bloomPass = new UnrealBloomPass(
+          new THREE.Vector2(canvas.width, canvas.height),
+          bloomConfig.strength,
+          bloomConfig.radius,
+          bloomConfig.threshold
+        );
+        composer.addPass(bloomPass);
+
         renderNow = () => {
+          bloomConfig.strength = computeBloomStrength();
+          bloomPass.strength = bloomConfig.strength;
+          bloomPass.radius = bloomConfig.radius;
+          bloomPass.threshold = bloomConfig.threshold;
           uniforms.u_albedo_tint.value.set(...shaderState.u_albedo_tint);
           uniforms.u_emission_strength.value = shaderState.u_emission_strength;
           uniforms.u_roughness.value = shaderState.u_roughness;
@@ -223,10 +297,10 @@
           uniforms.u_time.value = shaderState.u_time;
           mesh.rotation.y = 0.55 + shaderState.u_time * 0.5;
           mesh.rotation.x = 0.28;
-          renderer.render(scene, camera);
+          composer.render();
           frameCount += 1;
         };
-        backend = "three-webgl2";
+        backend = "three-webgl2-bloom";
       } catch (_err) {
         backend = initNativeWebGL2();
       }
@@ -248,6 +322,7 @@
         shaderCompiled: true,
         getFrameCount: () => frameCount,
         getUniforms: () => ({ ...shaderState }),
+        getBloom: () => ({ ...bloomConfig }),
         sampleCenterRGB: () => {
           renderNow();
           const w = gl.drawingBufferWidth;
@@ -281,7 +356,7 @@
     function updateHud(backend) {
       const modeLabel = shaderState.u_defect_mode > 0.5 ? "DEFECT_ALERT" : "CLEAN";
       viewportStatus.textContent =
-        `Renderer: ${backend} | WebGL 2 | Mode: ${modeLabel} | u_emission_strength=${shaderState.u_emission_strength} | u_roughness=${shaderState.u_roughness}`;
+        `Renderer: ${backend} | WebGL 2 | Bloom: ON (thresh=${bloomConfig.threshold}, str=${bloomConfig.strength}) | Mode: ${modeLabel} | u_emission_strength=${shaderState.u_emission_strength} | u_roughness=${shaderState.u_roughness}`;
     }
 
     let presetsCache = {};

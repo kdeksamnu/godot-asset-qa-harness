@@ -86,7 +86,7 @@ def test_webgl2_threejs_viewport_initializes_without_errors(page: Page, live_ser
     assert info["webglVersion"] == 2
     assert info["shaderCompiled"] is True
     assert info["frameCount"] >= 1
-    assert info["backend"] in {"three-webgl2", "native-webgl2"}
+    assert info["backend"] in {"three-webgl2-bloom", "three-webgl2", "native-webgl2-bloom", "native-webgl2"}
 
     pixels = ui.sample_center_rgb()
     assert pixels["activePixels"] > 500
@@ -131,3 +131,26 @@ def test_webgl2_uniforms_sync_with_inspected_manifest(page: Page, live_server_ur
     assert uniforms["u_emission_strength"] == pytest.approx(1.5)
     assert uniforms["u_roughness"] == pytest.approx(0.6)
     assert uniforms["u_defect_mode"] == pytest.approx(1.0)
+
+
+@pytest.mark.e2e
+def test_webgl2_mlaos_bloom_pipeline_active_and_responsive(page: Page, live_server_url: str):
+    """Verify MLAOS UnrealBloomPass (0.85 threshold) initializes and surges on defect emission."""
+    ui = InspectorPage(page, live_server_url)
+    ui.open()
+
+    ui.select_preset("clean_godot_scene")
+    ui.run_audit()
+    expect(ui.status_badge).to_have_text("PASS")
+    clean_bloom = ui.viewport_info()["bloom"]
+    assert clean_bloom["enabled"] is True
+    assert clean_bloom["threshold"] == pytest.approx(0.85)
+    assert clean_bloom["radius"] == pytest.approx(0.45)
+    assert clean_bloom["strength"] > 0.0
+
+    ui.select_preset("vram_budget_exceeded")
+    ui.run_audit()
+    expect(ui.status_badge).to_have_text("FAIL")
+    expect(ui.viewport_status).to_contain_text("Bloom: ON")
+    defect_bloom = ui.viewport_info()["bloom"]
+    assert defect_bloom["strength"] > clean_bloom["strength"]
