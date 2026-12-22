@@ -1,9 +1,0 @@
-.venv/
-__pycache__/
-*.pyc
-.pytest_cache/
-reports/
-test-results/
-godot_sample/.godot/
-godot_sample/asset_manifest.json
-.deepeval/
