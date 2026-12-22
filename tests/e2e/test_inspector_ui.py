@@ -71,8 +71,10 @@ def test_webgl2_threejs_viewport_initializes_without_errors(page: Page, live_ser
     """Verify WebGL 2 context, shader compilation, active pixels, and zero console/page errors."""
     page_errors: list[str] = []
     console_errors: list[str] = []
+    failed_responses: list[str] = []
     page.on("pageerror", lambda err: page_errors.append(str(err)))
     page.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
+    page.on("response", lambda res: failed_responses.append(f"{res.status} {res.url}") if res.status >= 400 else None)
 
     ui = InspectorPage(page, live_server_url)
     ui.open()
@@ -89,6 +91,7 @@ def test_webgl2_threejs_viewport_initializes_without_errors(page: Page, live_ser
     pixels = ui.sample_center_rgb()
     assert pixels["activePixels"] > 500
     assert page_errors == []
+    assert failed_responses == []
     assert console_errors == []
 
 

@@ -62,3 +62,9 @@ def inspect_asset(manifest: AssetManifest) -> dict:
 @app.get("/", response_class=HTMLResponse)
 def index() -> str:
     return (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+
+from fastapi import Response as _FaviconResponse
+
+@app.get("/favicon.ico", include_in_schema=False)
+def favicon() -> _FaviconResponse:
+    return _FaviconResponse(status_code=204)
