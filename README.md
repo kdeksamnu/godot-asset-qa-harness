@@ -27,30 +27,3 @@ godot-asset-qa-harness/
 │   ├── e2e/                     # Playwright POM, fault injection, and WebGL 2 + UnrealBloomPass GPU tests
 │   └── evals/                   # 12-case golden dataset + DeepEval deterministic & live-judge suite
 └── .github/workflows/           # Merge-blocking SDET Quality Gate workflow
-```
-
-## Quickstart
-
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install -e ".[dev]"
-playwright install chromium
-python -m pytest -v --tracing retain-on-failure --html=reports/local-report.html --self-contained-html
-```
-
-### Optional: Export a Fresh Manifest From Godot 4 (Headless)
-
-```bash
-godot --headless --path godot_sample --script res://validate_scene.gd
-python -m pytest tests/unit/test_godot_manifest.py -v
-```
-
-### Optional: Enable Live DeepEval LLM-as-a-Judge Metrics
-
-Deterministic guardrails run free on every commit with zero API keys. To add live `FaithfulnessMetric` and `GEval` checks locally or via GitHub Actions `workflow_dispatch`:
-
-```bash
-export OPENAI_API_KEY="your-key"
-RUN_LIVE_LLM_EVALS=1 python -m pytest tests/evals -v
-```
