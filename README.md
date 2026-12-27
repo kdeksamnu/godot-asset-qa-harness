@@ -6,6 +6,25 @@
 
 A three-layer automated verification harness (**31 automated tests**) validating a Godot 4 shader/asset QA assistant and its live Three.js / WebGL 2 viewport with an MLAOS alpha-luminance `UnrealBloomPass` post-processing pipeline. The suite pairs deterministic contract checks, Playwright E2E fault injection, GPU framebuffer pixel verification (`gl.readPixels()`), and grounded AI remediation guardrails inside a merge-blocking GitHub Actions workflow.
 
+## Visual Proof & CI Verification
+
+The harness runs three automated verification layers in sequence: Python unit/contract checks (`pytest`), headless browser GPU rendering checks (Playwright + Three.js / WebGL 2 `UnrealBloomPass` pixel assertions), and LLM response quality checks (`DeepEval`).
+
+| Layer 2: WebGL 2 / Playwright Assertion | Layer 1–3: Full 31-Test CI Run |
+| :---: | :---: |
+| ![Playwright WebGL 2 UnrealBloomPass render](docs/assets/webgl2_bloom_pass.png) | ![31-test suite passing in GitHub Actions](docs/assets/ci_pytest_pass.png) |
+| *Headless Chromium GPU canvas verified via pixel assertions* | *`pytest` + Playwright + `DeepEval` green in CI* |
+
+### Regenerating Screenshots Locally
+
+```bash
+# 1. Run the full 31-test suite and emit visual artifacts
+pytest -v --screenshot-dir docs/assets
+
+# 2. Verify Playwright WebGL 2 / UnrealBloomPass pixel assertions specifically
+pytest tests/test_webgl2_bloom.py -v
+# 2. Verify Playwright WebGL 2 / UnrealBloomPass pixel assertions specifically
+pytest tests/e2e/ -v
 ## Verification Architecture
 
 | Layer | Tooling | Scope & Failure Guarantees |
